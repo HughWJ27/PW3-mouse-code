@@ -1,0 +1,128 @@
+
+// AC Line Follower
+// SD2608
+
+#include <Arduino.h>
+
+// pin definitions
+// Two analogue coil sensors detect the magnetic track
+// Motor PWM pins control left and right wheel speed
+
+constexpr int PIN_COIL_L   = A5;   // Left coil sensor
+constexpr int PIN_COIL_R   = A7;   // Right coil sensor 
+
+// Left motor PWM output
+constexpr int PIN_MA_PWM   = 3;
+
+// Right motor PWM output
+constexpr int PIN_MB_PWM   = 7;
+
+// PWM configuration
+// PWM is used to control motor speed
+
+constexpr int PWM_FREQ     = 20000;  
+constexpr int PWM_RES      = 8;      
+constexpr int CH_MA        = 0;
+constexpr int CH_MB        = 1;
+
+// sampling settings
+// The sensor amplitude is estimated by measuring the peak-to-peak variation over a short sampling window
+
+constexpr uint32_t SAMPLE_US   = 500;
+constexpr uint32_t SAMPLE_STEP = 10;
+
+// PID Constants
+//Kp: proportional response (main steering action)
+// Ki: integral response (corrects long-term bias)
+// Kd: derivative response (reduces oscillation)
+
+float Kp = 1.2f;
+float Ki = 0.0f;
+float Kd = 0.4f;
+
+// motor speed limits
+// These bounds prevent invalid PWM values and keep output commands within the intended operating range
+
+constexpr int BASE_SPEED   = 20;
+constexpr int MAX_SPEED    = 100;
+constexpr int MIN_SPEED    = 0;
+
+// function to measure signal ampltiude from coil
+// The function records the highest and lowest ADC and returns peak to peak amplitude 
+
+int measureAmplitude(int pin) {
+    int hi = 0, lo = 4095;
+    uint32_t t0 = micros();
+    while (micros() - t0 < SAMPLE_US) {
+        int v = analogRead(pin);
+        if (v > hi) hi = v;
+        if (v < lo) lo = v;
+        delayMicroseconds(SAMPLE_STEP);
+    }
+    return hi - lo; // Peak-to-peak amplitude
+}
+// variables used for PID calculations
+// integral  -> accumulated past error
+// lastError -> previous error value for derivative term
+// lastTime  -> previous loop timestamp for dt calculation
+
+float integral   = 0.0f;
+float lastError  = 0.0f;
+uint32_t lastTime = 0;
+
+// ─────────────────────────────────────────────────────────────
+void setup() {
+    Serial.begin(115200);
+
+    // configure ADC and PWM for sensor and motors
+    analogReadResolution(12);
+    analogSetAttenuation(ADC_11db);
+
+    //ledc does pwm on arduino
+    ledcSetup(CH_MA, PWM_FREQ, PWM_RES);
+    ledcAttachPin(PIN_MA_PWM, CH_MA);
+
+    ledcSetup(CH_MB, PWM_FREQ, PWM_RES);
+    ledcAttachPin(PIN_MB_PWM, CH_MB);
+
+    lastTime = micros();
+    Serial.println("AC Line Follower ready.");
+}
+
+// ─────────────────────────────────────────────────────────────
+void loop() {
+    // Read signal amplitudes from the left and right sensors
+    int ampL = measureAmplitude(PIN_COIL_L);
+    int ampR = measureAmplitude(PIN_COIL_R);
+
+    // calculates error
+    // Positive error  -> right sensor stronger than left
+    // Negative error  -> left sensor stronger than right
+    
+    float error = (float)(ampR- ampL);
+
+    // apply PID control to calculate correction
+    uint32_t now = micros();
+    float dt = (now - lastTime) * 1e-6f;   // seconds
+    if (dt <= 0.0f) dt = 1e-4f;
+    lastTime = now;
+
+    integral += error * dt;
+    float derivative = (error - lastError) / dt;
+    lastError = error;
+
+    float correction = Kp * error + Ki * integral + Kd * derivative;
+
+    // adjust motor speeds based on correction
+    // Constrain ensures motor outputs remain within safe PWM limits
+    
+    int speedL = constrain((int)(BASE_SPEED + correction), MIN_SPEED, MAX_SPEED);
+    int speedR = constrain((int)(BASE_SPEED - correction), MIN_SPEED, MAX_SPEED);
+
+    ledcWrite(CH_MA, speedL);
+    ledcWrite(CH_MB, speedR);
+
+    // debug - comment in final ver
+    //Serial.printf("L:%4d R:%4d  err:%.1f  corr:%.1f  pwmL:%d pwmR:%d\n",
+    //              ampL, ampR, error, correction, speedL, speedR);
+}
